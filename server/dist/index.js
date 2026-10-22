@@ -104,15 +104,25 @@ async function initDatabase() {
     }
 }
 // MediaMTX Dynamic Path Synchronization Helpers
-async function syncPathToMediaMTX(streamKey, rtspSourceUrl, nodeHost = 'localhost', apiPort = 9997) {
+function resolveMediaMTXApi(nodeName, nodeHost = 'localhost', apiPort = 9997) {
+    if (nodeName === 'Node-A' && process.env.MEDIAMTX_A_HOST) {
+        return { host: process.env.MEDIAMTX_A_HOST, port: 9997 };
+    }
+    if (nodeName === 'Node-B' && process.env.MEDIAMTX_B_HOST) {
+        return { host: process.env.MEDIAMTX_B_HOST, port: 9997 };
+    }
+    const host = (nodeHost === 'localhost' || nodeHost === '127.0.0.1') ? '127.0.0.1' : nodeHost;
+    return { host, port: apiPort };
+}
+async function syncPathToMediaMTX(streamKey, rtspSourceUrl, nodeHost = 'localhost', apiPort = 9997, nodeName) {
     // If it's a simulated internal stream push (like mediamtx-pbt-a:8554), MediaMTX handles it as publisher
     // If it's an external camera (e.g. Hikvision), MediaMTX pulls from the RTSP source
     const isExternalRtsp = rtspSourceUrl && !rtspSourceUrl.includes('mediamtx-pbt-a:8554') && !rtspSourceUrl.includes('mediamtx-pbt-b:8555');
     if (!isExternalRtsp)
         return true;
-    const host = nodeHost === 'localhost' ? '127.0.0.1' : nodeHost;
-    const urlAdd = `http://${host}:${apiPort}/v3/config/paths/add/${streamKey}`;
-    const urlPatch = `http://${host}:${apiPort}/v3/config/paths/patch/${streamKey}`;
+    const { host, port } = resolveMediaMTXApi(nodeName, nodeHost, apiPort);
+    const urlAdd = `http://${host}:${port}/v3/config/paths/add/${streamKey}`;
+    const urlPatch = `http://${host}:${port}/v3/config/paths/patch/${streamKey}`;
     const payload = {
         source: rtspSourceUrl,
         sourceOnDemand: false,
@@ -125,7 +135,7 @@ async function syncPathToMediaMTX(streamKey, rtspSourceUrl, nodeHost = 'localhos
             body: JSON.stringify(payload)
         });
         if (res.ok) {
-            console.log(`[MediaMTX Sync] Registered camera path "${streamKey}" on ${host}:${apiPort}`);
+            console.log(`[MediaMTX Sync] Registered camera path "${streamKey}" on ${host}:${port}`);
             return true;
         }
         // If path already exists, patch it
@@ -135,21 +145,21 @@ async function syncPathToMediaMTX(streamKey, rtspSourceUrl, nodeHost = 'localhos
             body: JSON.stringify(payload)
         });
         if (patchRes.ok) {
-            console.log(`[MediaMTX Sync] Updated camera path "${streamKey}" on ${host}:${apiPort}`);
+            console.log(`[MediaMTX Sync] Updated camera path "${streamKey}" on ${host}:${port}`);
             return true;
         }
     }
     catch (err) {
-        console.warn(`[MediaMTX Sync] Could not connect to MediaMTX API at ${host}:${apiPort}:`, err.message);
+        console.warn(`[MediaMTX Sync] Could not connect to MediaMTX API at ${host}:${port}:`, err.message);
     }
     return false;
 }
-async function removePathFromMediaMTX(streamKey, nodeHost = 'localhost', apiPort = 9997) {
-    const host = nodeHost === 'localhost' ? '127.0.0.1' : nodeHost;
-    const url = `http://${host}:${apiPort}/v3/config/paths/delete/${streamKey}`;
+async function removePathFromMediaMTX(streamKey, nodeHost = 'localhost', apiPort = 9997, nodeName) {
+    const { host, port } = resolveMediaMTXApi(nodeName, nodeHost, apiPort);
+    const url = `http://${host}:${port}/v3/config/paths/delete/${streamKey}`;
     try {
         await fetch(url, { method: 'DELETE' });
-        console.log(`[MediaMTX Sync] Removed camera path "${streamKey}" from ${host}:${apiPort}`);
+        console.log(`[MediaMTX Sync] Removed camera path "${streamKey}" from ${host}:${port}`);
     }
     catch (err) {
         console.warn(`[MediaMTX Sync] Could not remove path "${streamKey}":`, err.message);
@@ -158,14 +168,14 @@ async function removePathFromMediaMTX(streamKey, nodeHost = 'localhost', apiPort
 async function syncAllCamerasToMediaMTX() {
     try {
         const query = `
-      SELECT c.stream_key, c.rtsp_source_url, n.host as node_host, COALESCE(n.api_port, 9997) as api_port
+      SELECT c.stream_key, c.rtsp_source_url, n.name as node_name, n.host as node_host, COALESCE(n.api_port, 9997) as api_port
       FROM cameras c
       JOIN nodes n ON c.node_id = n.id;
     `;
         const res = await pool.query(query);
         console.log(`[MediaMTX Sync] Syncing ${res.rows.length} cameras to streaming cluster...`);
         for (const row of res.rows) {
-            await syncPathToMediaMTX(row.stream_key, row.rtsp_source_url, row.node_host, row.api_port);
+            await syncPathToMediaMTX(row.stream_key, row.rtsp_source_url, row.node_host, row.api_port, row.node_name);
         }
     }
     catch (err) {
@@ -175,10 +185,10 @@ async function syncAllCamerasToMediaMTX() {
 // Dynamic Feed Health Polling (Priority 1 in Roadmap)
 async function pollMediaMTXHealth() {
     try {
-        const nodesRes = await pool.query('SELECT host, COALESCE(api_port, 9997) as api_port FROM nodes;');
+        const nodesRes = await pool.query('SELECT name, host, COALESCE(api_port, 9997) as api_port FROM nodes;');
         for (const node of nodesRes.rows) {
-            const host = node.host === 'localhost' ? '127.0.0.1' : node.host;
-            const res = await fetch(`http://${host}:${node.api_port}/v3/paths/list`).catch(() => null);
+            const { host, port } = resolveMediaMTXApi(node.name, node.host, node.api_port);
+            const res = await fetch(`http://${host}:${port}/v3/paths/list`).catch(() => null);
             if (!res || !res.ok)
                 continue;
             const data = await res.json();
@@ -579,10 +589,11 @@ app.delete('/api/cameras/:id', authMiddleware, requireAdmin, async (req, res) =>
         }
         const deletedCam = result.rows[0];
         // Remove path from MediaMTX
-        const nodeRes = await pool.query('SELECT host, COALESCE(api_port, 9997) as api_port FROM nodes WHERE id = $1', [deletedCam.node_id]);
+        const nodeRes = await pool.query('SELECT name, host, COALESCE(api_port, 9997) as api_port FROM nodes WHERE id = $1', [deletedCam.node_id]);
+        const nodeName = nodeRes.rows[0]?.name;
         const nodeHost = nodeRes.rows[0]?.host || 'localhost';
         const apiPort = nodeRes.rows[0]?.api_port || 9997;
-        await removePathFromMediaMTX(deletedCam.stream_key, nodeHost, apiPort);
+        await removePathFromMediaMTX(deletedCam.stream_key, nodeHost, apiPort, nodeName);
         res.json({
             success: true,
             message: `Camera "${deletedCam.name}" (${deletedCam.stream_key}) deleted successfully.`,

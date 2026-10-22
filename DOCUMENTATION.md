@@ -18,6 +18,7 @@
 | **0.5** | 02/10/2026 | Internship Engineering Team | Dual-node MediaMTX cluster, PostgreSQL schema, and Express API added. | Supervisor |
 | **0.8** | 08/10/2026 | Internship Engineering Team | Added YOLOv8 Vision Worker, WebSocket telemetry, and RBAC authentication. | Supervisor |
 | **1.0** | 12/10/2026 | Internship Engineering Team | **Final Project Handover Documentation**: Standardized to TM handover format (Motorola reference), comprehensive step-by-step installation guides with explicit screenshot placeholders, architecture and data-flow diagrams, backup/restoration, and operational maintenance manuals. | Project SV |
+| **1.1** | 22/10/2026 | Internship Engineering Team | **Containerized Production Handover**: Full Dockerization of application stack (vizai-server:0.0.1, vizai-client:0.0.1, vizai-vision-worker:0.0.1), configuration externalization via root `.env`, and unified Docker Compose orchestration without manual host dependencies. | Project SV |
 
 ---
 
@@ -34,12 +35,12 @@
   - [2.3 Software & Tool Prerequisites](#23-software--tool-prerequisites)
 - [3. Step-by-Step Installation & Setup Guide](#3-step-by-step-installation--setup-guide)
   - [3.1 Step 1: Repository Clone & Workspace Setup](#31-step-1-repository-clone--workspace-setup)
-  - [3.2 Step 2: Environment Variable Configuration](#32-step-2-environment-variable-configuration)
-  - [3.3 Step 3: Infrastructure Deployment via Docker Compose](#33-step-3-infrastructure-deployment-via-docker-compose)
-  - [3.4 Step 4: Database Verification & Schema Initialization](#34-step-4-database-verification--schema-initialization)
-  - [3.5 Step 5: Backend API (Control Plane) Installation & Startup](#35-step-5-backend-api-control-plane-installation--startup)
-  - [3.6 Step 6: Frontend Operator Dashboard Installation & Startup](#36-step-6-frontend-operator-dashboard-installation--startup)
-  - [3.7 Step 7: Vision AI Telemetry Worker Setup (YOLOv8)](#37-step-7-vision-ai-telemetry-worker-setup-yolov8)
+  - [3.2 Step 2: Environment Variable Configuration (`.env`)](#32-step-2-environment-variable-configuration-env)
+  - [3.3 Step 3: Building and Versioning Docker Images](#33-step-3-building-and-versioning-docker-images)
+  - [3.4 Step 4: Full Stack Orchestration via Docker Compose](#34-step-4-full-stack-orchestration-via-docker-compose)
+  - [3.5 Step 5: Service Health & Container Verification](#35-step-5-service-health--container-verification)
+  - [3.6 Step 6: Frontend Operator Dashboard & Live Video Verification](#36-step-6-frontend-operator-dashboard--live-video-verification)
+  - [3.7 Step 7: Vision AI Telemetry Telemetry Verification (YOLOv8)](#37-step-7-vision-ai-telemetry-telemetry-verification-yolov8)
   - [3.8 Step 8: Connecting Physical IP Cameras / NVR Channels](#38-step-8-connecting-physical-ip-cameras--nvr-channels)
 - [4. Service Verification & Testing Checklist](#4-service-verification--testing-checklist)
   - [4.1 Service Health Verification Matrix](#41-service-health-verification-matrix)
@@ -283,33 +284,26 @@ Ensure firewall policies (AWS Security Groups, ESXi vSwitch firewalls, or Linux 
 
 ### 2.3 Software & Tool Prerequisites
 
-Before proceeding with installation, ensure the following tools are installed on the deployment machine:
+The VizAI Media Engine is fully containerized. For deployment on production VPC servers, host installation of Node.js or Python is **not required**—Docker isolates and manages all runtimes.
 
-1. **Operating System:** Ubuntu Linux 22.04 LTS (recommended for server) or Windows 10/11 64-bit with PowerShell 7+.
+1. **Operating System:** Ubuntu Linux 22.04 LTS (recommended for VPC production) or Windows 10/11 64-bit with Docker Desktop / WSL2.
 2. **Docker Engine & Docker Compose:** Docker version `24.0.0+` and Docker Compose v2 (`docker compose version`).
-3. **Node.js Runtime:** Node.js version `20.x` or `22.x LTS` and npm version `10.x+`.
-4. **Python Environment (for AI Module):** Python `3.10` or higher with `pip` and virtual environment support (`python -m venv`).
-5. **Git Version Control:** Git `2.40+`.
-6. **Web Browser:** Google Chrome, Microsoft Edge, or Chromium browser (v115+) with WebSockets and WebRTC hardware acceleration enabled.
+3. **Git Version Control:** Git `2.40+` (to clone repository and management scripts).
+4. **Web Browser:** Google Chrome, Microsoft Edge, or Chromium browser (v115+) with WebSockets and WebRTC hardware acceleration enabled.
+5. *(Optional for local host developers only)*: Node.js 20.x LTS and Python 3.10+ if editing code outside Docker.
 
-Verify installed prerequisite versions via terminal:
+Verify installed prerequisite versions on your server terminal:
 
 ```bash
-# On Linux / macOS:
+# On Linux / macOS / Server:
 git --version
 docker --version
 docker compose version
-node --version
-npm --version
-python3 --version
 
 # On Windows (PowerShell):
 git --version
 docker --version
 docker compose version
-node --version
-npm --version
-py --version
 ```
 
 ---
@@ -342,252 +336,251 @@ This section outlines the exact sequence of steps required to set up, configure,
 
 ---
 
-### 3.2 Step 2: Environment Variable Configuration
+### 3.2 Step 2: Environment Variable Configuration (`.env`)
 
-The Control Plane API and MediaMTX nodes require environment variables and networking parameters configured before boot.
+All runtime settings—including database credentials, server ports, host addresses, and streaming parameters—are fully externalized into environment variables.
 
-1. Navigate to the `server/` directory:
+1. In the repository root directory, create your environment configuration from the provided template:
    ```bash
-   cd server
-   ```
-2. Create the production `.env` configuration file from the template:
-   ```bash
-   # Linux / macOS
+   # Linux / macOS / Server:
    cp .env.example .env
 
-   # Windows PowerShell
+   # Windows (PowerShell):
    Copy-Item .env.example .env
    ```
-3. Open `server/.env` in your text editor (e.g. `nano .env` or `notepad .env`) and review the parameters:
+2. Open `.env` in a text editor (e.g. `nano .env` or `notepad .env`) and review the parameters:
    ```ini
-   # Server Port
-   PORT=3000
+   # Application Image Version
+   APP_VERSION=0.0.1
 
-   # Central PostgreSQL Connection Settings
-   DB_HOST=localhost
-   DB_PORT=5432
-   DB_USER=vizai_admin
-   DB_PASSWORD=vizai_password
-   DB_NAME=vizai_camera_db
+   # PostgreSQL Database Settings
+   POSTGRES_USER=vizai_admin
+   POSTGRES_PASSWORD=vizai_password
+   POSTGRES_DB=vizai_camera_db
+   POSTGRES_PORT=5432
 
-   # JWT Security Secret for Operator Token Signing
+   # Backend API (Control Plane)
+   SERVER_PORT=3000
    JWT_SECRET=super_secret_jwt_key_tm_vms_production_2026
-
-   # Stream Access Token Strictness (false = permissive dev; true = strict production)
    STREAM_SECURITY_STRICT=false
-   ```
-   *(Note: For production or shared deployments, generate a unique `JWT_SECRET` and update `DB_PASSWORD` to a secure string.)*
 
-4. Return to the repository root directory:
-   ```bash
-   cd ..
-   ```
+   # Stream Host Resolution:
+   # Set to 'localhost' for local workstation testing.
+   # Set to your server LAN IP or VPC Elastic Public IP when deploying on cloud server.
+   STREAM_HOST=localhost
 
-5. **Verify MediaMTX Configurations:**  
-   Open `mediamtx-a.yml` and `mediamtx-b.yml`. Note the `webrtcAdditionalHosts` setting:
-   ```yaml
-   webrtcAdditionalHosts:
-     - 127.0.0.1
-   ```
-   *(Note: For local testing, `127.0.0.1` is optimal. If deploying to a server or VPC VM, replace `127.0.0.1` with the server's LAN IP or Elastic Public IP).*
+   # Frontend Dashboard
+   CLIENT_PORT=5173
 
-> 📸 **[Screenshot Placeholder 2: Environment Configuration File (`server/.env`)]**  
-> *Capture a screenshot of your text editor or terminal displaying `server/.env` with the database credentials and JWT parameters clearly configured.*
+   # Streaming Cluster Ports (MediaMTX)
+   NODE_A_RTSP_PORT=8554
+   NODE_A_HLS_PORT=8888
+   NODE_A_WEBRTC_PORT=8889
+   NODE_A_WEBRTC_UDP_PORT=8189
+   NODE_A_API_PORT=9997
+
+   NODE_B_RTSP_PORT=8555
+   NODE_B_HLS_PORT=8887
+   NODE_B_WEBRTC_PORT=8890
+   NODE_B_WEBRTC_UDP_PORT=8190
+   NODE_B_API_PORT=9996
+
+   # Vision AI Telemetry Worker (YOLOv8)
+   VISION_WS_PORT=8765
+   VISION_RTSP_URL=rtsp://mediamtx-pbt-a:8554/cam1_main
+   VISION_IMGSZ=480
+   VISION_CONF_THRESH=0.35
+   ```
+   > [!IMPORTANT]
+   > When deploying to a production VPC server, set `STREAM_HOST` to the public or elastic IP of your cloud instance (e.g. `STREAM_HOST=10.x.x.x` or public IP) so client web browsers can reach the WebRTC and HLS streaming endpoints.
+
+> 📸 **[Screenshot Placeholder 2: Externalized Environment Configuration File (`.env`)]**  
+> *Capture a screenshot of your text editor or terminal displaying `.env` in the repository root directory with credentials, ports, and STREAM_HOST properly defined.*
 
 ---
 
-### 3.3 Step 3: Infrastructure Deployment via Docker Compose
+### 3.3 Step 3: Building and Versioning Docker Images
 
-The database and streaming cluster are orchestrated via Docker Compose.
+In accordance with TM deployment standards, each decoupled application component is built as a separate, immutable, versioned Docker image (`0.0.1`).
 
-1. From the repository root, start the infrastructure containers in detached mode:
+#### Option A: Build All Application Images Concurrently via Docker Compose
+From the repository root, build all versioned images using a single command:
+```bash
+docker compose build
+```
+
+#### Option B: Build Individual Service Images Explicitly
+You can also build and tag each service individually:
+```bash
+# 1. Build Backend API Image (vizai-server:0.0.1)
+docker build -t vizai-server:0.0.1 ./server
+
+# 2. Build Frontend Operator Dashboard Image (vizai-client:0.0.1)
+docker build -t vizai-client:0.0.1 ./client
+
+# 3. Build Vision AI Telemetry Worker Image (vizai-vision-worker:0.0.1)
+docker build -t vizai-vision-worker:0.0.1 ./vision-worker
+```
+
+Verify that all three custom versioned images exist in your local Docker registry:
+```bash
+# Linux / macOS / Server:
+docker images | grep vizai
+
+# Windows (PowerShell):
+docker images | Select-String "vizai"
+```
+Expected output:
+```text
+REPOSITORY            TAG       IMAGE ID       CREATED          SIZE
+vizai-client          0.0.1     a1b2c3d4e5f6   1 minute ago     42.5MB
+vizai-server          0.0.1     b2c3d4e5f6a1   1 minute ago     185MB
+vizai-vision-worker   0.0.1     c3d4e5f6a1b2   1 minute ago     1.42GB
+```
+
+#### Saving & Transferring Images for Air-Gapped / Production VPC Servers
+If target VPC servers lack direct internet or build dependencies, images can be saved into portable `.tar.gz` archives on a build machine and transferred via SFTP:
+```bash
+# Export and compress versioned images:
+docker save vizai-server:0.0.1 | gzip > vizai-server-0.0.1.tar.gz
+docker save vizai-client:0.0.1 | gzip > vizai-client-0.0.1.tar.gz
+docker save vizai-vision-worker:0.0.1 | gzip > vizai-vision-worker-0.0.1.tar.gz
+
+# On target VPC server: Load images into Docker daemon without compiling source code:
+docker load < vizai-server-0.0.1.tar.gz
+docker load < vizai-client-0.0.1.tar.gz
+docker load < vizai-vision-worker-0.0.1.tar.gz
+```
+
+> 📸 **[Screenshot Placeholder 3: Built Versioned Docker Images (`docker images`)]**  
+> *Capture terminal output showing `docker images` with `vizai-server:0.0.1`, `vizai-client:0.0.1`, and `vizai-vision-worker:0.0.1`.*
+
+---
+
+### 3.4 Step 4: Full Stack Orchestration via Docker Compose
+
+The complete system architecture (Database, dual MediaMTX streaming cluster, Backend API, Frontend Dashboard, and Vision AI Worker) is orchestrated through [`docker-compose.yml`](docker-compose.yml).
+
+1. Start all containers in detached mode:
    ```bash
    docker compose up -d
    ```
-2. Wait 10 seconds for the PostgreSQL container and MediaMTX instances to initialize.
-3. Check the status of all containers:
+2. Docker Compose automatically respects health dependencies:
+   * PostgreSQL initializes and runs `init.sql` schema seed.
+   * `postgres-db` passes its native `pg_isready` health check.
+   * `vizai-server` boots, connects to the database, registers camera paths with `mediamtx-pbt-a` and `mediamtx-pbt-b`.
+   * `vizai-client` serves the pre-compiled production UI over Nginx.
+   * `vizai-vision-worker` connects to the RTSP feed and opens WebSocket port `8765`.
+
+3. Verify running container processes:
    ```bash
    docker compose ps
    ```
-   Expected healthy containers:
-   * `vizai-postgres` (Status: Up, Port: 5432)
+   Expected running services (7 containers total):
+   * `vizai-postgres` (Status: Up (healthy), Port: 5432)
    * `mediamtx-pbt-a` (Status: Up, Ports: 8554, 8888, 8889, 8189/udp, 9997)
    * `mediamtx-pbt-b` (Status: Up, Ports: 8555, 8887, 8890, 8190/udp, 9996)
-   * `stream-generator-a` (Status: Up, FFmpeg Synthetic Feeds)
-   * `stream-generator-b` (Status: Up, FFmpeg Synthetic Feeds)
+   * `stream-generator-a` (Status: Up, FFmpeg Synthetic Feed A)
+   * `stream-generator-b` (Status: Up, FFmpeg Synthetic Feed B)
+   * `vizai-server` (Status: Up, Port: 3000)
+   * `vizai-client` (Status: Up, Port: 5173 -> 80)
+   * `vizai-vision-worker` (Status: Up, Port: 8765)
 
-> 📸 **[Screenshot Placeholder 3: Docker Compose Services Running]**  
-> *Capture your terminal showing the output of `docker compose ps` with all 5 containers (`vizai-postgres`, `mediamtx-pbt-a`, `mediamtx-pbt-b`, `stream-generator-a`, and `stream-generator-b`) displaying the `Up` status and port bindings.*
+> 📸 **[Screenshot Placeholder 4: Full Docker Compose Cluster Status (`docker compose ps`)]**  
+> *Capture your terminal showing all 7 services running with status `Up`.*
 
 ---
 
-### 3.4 Step 4: Database Verification & Schema Initialization
+### 3.5 Step 5: Service Health & Container Verification
 
-PostgreSQL automatically executes `init.sql` upon the initial volume creation.
+Verify core services are fully responsive across container boundaries:
 
-1. Test database connectivity using the container's native `pg_isready` tool:
+1. **Verify Central Database Connectivity:**
    ```bash
    docker exec vizai-postgres pg_isready -U vizai_admin -d vizai_camera_db
    ```
-   Expected output:
-   ```text
-   vizai_camera_db:5432 - accepting connections
-   ```
+   *Expected response:* `vizai_camera_db:5432 - accepting connections`
 
-2. Inspect the seeded tables and records using `psql`:
+2. **Verify Backend API Health Endpoint:**
    ```bash
-   docker exec -it vizai-postgres psql -U vizai_admin -d vizai_camera_db -c "\dt"
-   ```
-   Expected tables listed:
-   * `nodes`
-   * `cameras`
-   * `users`
+   # Linux / macOS / Server:
+   curl -s http://localhost:3000/ | jq .
 
-3. Verify default streaming nodes in the database:
-   ```bash
-   docker exec -it vizai-postgres psql -U vizai_admin -d vizai_camera_db -c "SELECT id, name, host, rtsp_port, webrtc_port, hls_port, api_port FROM nodes;"
-   ```
-
-4. Verify default cameras in the database:
-   ```bash
-   docker exec -it vizai-postgres psql -U vizai_admin -d vizai_camera_db -c "SELECT id, name, stream_key, rtsp_source_url, status FROM cameras;"
-   ```
-
-> 📸 **[Screenshot Placeholder 4: PostgreSQL Database Table Verification]**  
-> *Capture terminal output showing the output of the SQL query displaying the initialized `nodes` (Node-A, Node-B) and `cameras` (`cam1_main`, `cam2_main`) rows inside PostgreSQL.*
-
----
-
-### 3.5 Step 5: Backend API (Control Plane) Installation & Startup
-
-The backend is built in TypeScript and runs on Node.js.
-
-1. Open a **new dedicated terminal window** and change directory into `server/`:
-   ```bash
-   cd server
-   ```
-2. Install dependencies cleanly using `npm ci`:
-   ```bash
-   npm ci
-   ```
-3. Start the API server in development mode:
-   ```bash
-   npm run dev
-   ```
-4. Confirm successful boot. The console will output:
-   ```text
-   [Database] Initialized and verified schema tables successfully.
-   [MediaMTX Sync] Synced 2 camera paths with MediaMTX nodes.
-   [MediaMTX Health Polling] Active for nodes: Node-A, Node-B
-   [VizAI Core API] Running on http://localhost:3000
-   ```
-5. Leave this terminal open.
-6. In another terminal, verify the API health endpoint:
-   ```bash
-   # Linux / macOS
-   curl http://localhost:3000/
-
-   # Windows PowerShell
+   # Windows (PowerShell):
    Invoke-RestMethod http://localhost:3000/
    ```
-   Expected JSON response:
+   *Expected JSON response:*
    ```json
    {
      "status": "ONLINE",
      "service": "VizAI Core API Service",
-     "timestamp": "2026-10-12T..."
+     "auth_mode": "JWT_RBAC_ENABLED",
+     "gatekeeper": "HTTP_WEBHOOK_ACTIVE"
    }
    ```
 
-> 📸 **[Screenshot Placeholder 5: Backend API Console & Health Endpoint]**  
-> *Capture a split or combined screenshot showing: (Left) The Node.js terminal running `npm run dev` with successful startup logs; (Right) A browser or curl terminal confirming `http://localhost:3000/` returns `{"status":"ONLINE"}`.*
+3. **Inspect Server Logs for MediaMTX Sync Confirmation:**
+   ```bash
+   docker compose logs --tail=20 vizai-server
+   ```
+   Confirm logs show:
+   ```text
+   [VizAI Database] Database schema and seed records verified successfully.
+   [MediaMTX Sync] Registered camera path "cam1_main" on mediamtx-pbt-a:9997
+   [MediaMTX Sync] Registered camera path "cam2_main" on mediamtx-pbt-b:9997
+   [VizAI Core API] Running on http://localhost:3000
+   ```
+
+> 📸 **[Screenshot Placeholder 5: Backend API Container Health & Logs]**  
+> *Capture the health endpoint curl response and `docker compose logs vizai-server` confirming successful startup and database connection.*
 
 ---
 
-### 3.6 Step 6: Frontend Operator Dashboard Installation & Startup
+### 3.6 Step 6: Frontend Operator Dashboard & Live Video Verification
 
-The operator video wall runs as a React single-page application using Vite.
-
-1. Open a **new dedicated terminal window** and change directory into `client/`:
-   ```bash
-   cd client
-   ```
-2. Install frontend dependencies using `npm ci`:
-   ```bash
-   npm ci
-   ```
-3. Start the Vite development web server:
-   ```bash
-   npm run dev
-   ```
-4. The terminal will display the local development URL:
-   ```text
-     VITE v5.x.x  ready in 340 ms
-
-     ➜  Local:   http://localhost:5173/
-     ➜  Network: use --host to expose
-   ```
-5. Open your web browser and navigate to `http://localhost:5173`.
-6. Log into the system using the default administrative credentials:
-   * **Username:** `admin`
-   * **Password:** `admin123`
-   *(Or standard operator credentials: `operator` / `operator123`)*
+1. Open your web browser and navigate to:
+   * Local machine: `http://localhost:5173`
+   * Remote VPC server: `http://<SERVER_IP>:5173`
+2. Authenticate using pre-seeded system credentials:
+   * **Administrator:** Username: `admin` / Password: `admin123`
+   * **SOC Operator:** Username: `operator` / Password: `operator123`
+3. Verify live video wall:
+   * All seeded camera tiles (`cam1_main`, `cam2_main`) should display live video with real-time green **ONLINE** status badges.
+   * Latency indicator should display sub-second WebRTC delivery (< 500 ms).
+   * Test grid layout matrix buttons (`1x1`, `2x2`, `3x3`, `4x4`).
 
 > 📸 **[Screenshot Placeholder 6: Operator Dashboard Login Screen]**  
-> *Capture the web browser displaying the VizAI Media Engine authentication screen with Telekom Malaysia branding and login dialog.*
+> *Capture the web browser displaying the VizAI Media Engine authentication screen with Telekom Malaysia branding.*
 
 > 📸 **[Screenshot Placeholder 7: Operator Video Wall (Live Feeds)]**  
-> *Capture the web browser after logging in, showing the multi-channel video wall displaying the live `cam1_main` and `cam2_main` test video feeds with real-time green ONLINE badges, matrix buttons (`1x1`, `2x2`, `3x3`), and stream diagnostics.*
+> *Capture the web browser after logging in, showing the multi-channel video wall displaying the live `cam1_main` and `cam2_main` test video feeds with real-time green ONLINE badges.*
 
 ---
 
-### 3.7 Step 7: Vision AI Telemetry Worker Setup (YOLOv8)
+### 3.7 Step 7: Vision AI Telemetry Telemetry Verification (YOLOv8)
 
-The Vision Worker is a decoupled Python service that pulls live video from RTSP, runs YOLOv8 object detection, calculates spatial tripwire crossings, and broadcasts telemetry to the dashboard via WebSockets.
+The YOLOv8 Vision Worker runs as an autonomous container (`vizai-vision-worker`), processing RTSP feeds and broadcasting bounding box coordinates over WebSocket port `8765`.
 
-1. Open a **new dedicated terminal window** and change directory into `vision-worker/`:
+1. Inspect Vision Worker container logs:
    ```bash
-   cd vision-worker
+   docker compose logs -f vizai-vision-worker
    ```
-2. Create and activate a Python virtual environment:
-   ```bash
-   # On Linux / macOS:
-   python3 -m venv .venv
-   source .venv/bin/activate
-
-   # On Windows (PowerShell):
-   py -3 -m venv .venv
-   .\.venv\Scripts\Activate.ps1
-   ```
-3. Install required Python packages:
-   ```bash
-   pip install --upgrade pip
-   pip install -r requirements.txt
-   ```
-4. Verify the YOLO model weights file exists in the repository root (`../yolov8n.pt`).
-5. Launch the Vision AI worker, pointing to the Node-A RTSP feed on port 8554:
-   ```bash
-   # Linux / macOS:
-   python vision_worker.py --rtsp "rtsp://localhost:8554/cam1_main" --port 8765 --model ../yolov8n.pt
-
-   # Windows (PowerShell):
-   python vision_worker.py --rtsp "rtsp://localhost:8554/cam1_main" --port 8765 --model ..\yolov8n.pt
-   ```
-   *(Note on Windows: You can also execute the included shortcut batch file `start_worker.bat`)*.
-6. The worker will initialize OpenCV, load the YOLOv8 model weights onto your CPU/GPU, and start listening on WebSocket port `8765`:
+   Expected output:
    ```text
-   [INFO] Connecting background RTSP capture to: rtsp://localhost:8554/cam1_main
+   [INFO] Connecting background RTSP capture to: rtsp://mediamtx-pbt-a:8554/cam1_main
    [INFO] RTSP stream connected successfully!
+   [INFO] YOLOv8 model initialized on device: cpu
    [INFO] WebSocket Telemetry Server started on 0.0.0.0:8765
    ```
-7. Open the browser at `http://localhost:5173`. Hover over **Camera 1 Main** and toggle the **AI Active** button.
-8. The worker console will immediately output:
+2. In the Operator Dashboard (`http://localhost:5173`), hover over **Camera 1 Main** and toggle the **AI Overlay** button.
+3. The Vision Worker logs will confirm the browser connection:
    ```text
-   [INFO] Client connected to telemetry stream: 127.0.0.1
+   [INFO] Client connected to telemetry stream: <IP_ADDRESS>
    ```
+4. Real-time visual bounding boxes, detection labels, confidence scores, directional tripwire crossings, and ROI intruder zones will render dynamically over the live video feed.
 
-> 📸 **[Screenshot Placeholder 8: Vision AI Worker Terminal Output]**  
-> *Capture the Python worker terminal output showing successful RTSP stream connection, model initialization, and `Client connected to telemetry stream`.*
+> 📸 **[Screenshot Placeholder 8: Vision AI Worker Container Logs]**  
+> *Capture container logs showing successful RTSP connection, YOLO model initialization, and active WebSocket client connections.*
 
 > 📸 **[Screenshot Placeholder 9: Live Video Wall with AI Canvas Overlay]**  
 > *Capture the browser video wall with the AI overlay enabled, displaying real-time bounding boxes, FPS telemetry counters, ROI Door Intrusion box, and Directional Tripwire count stats.*
@@ -729,6 +722,15 @@ When diagnosing stream failures or ingest issues, inspect logs:
 ```bash
 # View last 100 lines of PostgreSQL logs
 docker compose logs --tail 100 postgres-db
+
+# Follow Backend API server logs
+docker compose logs -f vizai-server
+
+# Follow Frontend Client (Nginx) logs
+docker compose logs -f vizai-client
+
+# Follow Vision AI Telemetry Worker logs
+docker compose logs -f vizai-vision-worker
 
 # Follow MediaMTX Node-A logs in real-time
 docker compose logs -f mediamtx-pbt-a

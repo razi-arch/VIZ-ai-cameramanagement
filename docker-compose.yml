@@ -1,87 +1,152 @@
-version: '3.8'
-
 services:
-  # Database Service
+  # ---------------------------------------------------------------------------
+  # Database Service (PostgreSQL 15 Alpine)
+  # ---------------------------------------------------------------------------
   postgres-db:
     image: postgres:15-alpine
     container_name: vizai-postgres
     restart: always
     environment:
-      POSTGRES_USER: vizai_admin
-      POSTGRES_PASSWORD: vizai_password
-      POSTGRES_DB: vizai_camera_db
+      POSTGRES_USER: ${POSTGRES_USER:-vizai_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-vizai_password}
+      POSTGRES_DB: ${POSTGRES_DB:-vizai_camera_db}
     ports:
-      - "5432:5432"
+      - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-vizai_admin} -d ${POSTGRES_DB:-vizai_camera_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
 
   # ---------------------------------------------------------------------------
   # Simulation Layer: Synthetic RTSP Test Feeds (FFmpeg)
   # NOTE FOR PRODUCTION / VPC:
-  # When actual physical cameras or NVRs (Hikvision, Dahua, etc.) are connected,
-  # these two containers can be stopped or commented out. MediaMTX natively pulls
-  # live streams directly from physical camera RTSP addresses via its Control API.
+  # When physical cameras/NVRs are connected, these containers can be stopped.
   # ---------------------------------------------------------------------------
   stream-generator-a:
     image: jrottenberg/ffmpeg:4.4-alpine
     container_name: stream-generator-a
     restart: always
-    links:
-      - "mediamtx-pbt-a:mediamtx-a"
+    command: -re -f lavfi -i testsrc=size=1280x720:rate=30 -c:v libx264 -preset ultrafast -tune zerolatency -f rtsp rtsp://mediamtx-pbt-a:8554/cam1_main
     depends_on:
       - mediamtx-pbt-a
-    command: -re -f lavfi -i testsrc=size=1280x720:rate=30 -c:v libx264 -preset ultrafast -tune zerolatency -f rtsp rtsp://mediamtx-a:8554/cam1_main
 
   stream-generator-b:
     image: jrottenberg/ffmpeg:4.4-alpine
     container_name: stream-generator-b
     restart: always
-    links:
-      - "mediamtx-pbt-b:mediamtx-b"
+    command: -re -f lavfi -i testsrc=size=1280x720:rate=30 -c:v libx264 -preset ultrafast -tune zerolatency -f rtsp rtsp://mediamtx-pbt-b:8555/cam2_main
     depends_on:
       - mediamtx-pbt-b
-    command: -re -f lavfi -i testsrc=size=1280x720:rate=30 -c:v libx264 -preset ultrafast -tune zerolatency -f rtsp rtsp://mediamtx-b:8555/cam2_main
 
-  # Streaming Node A
+  # ---------------------------------------------------------------------------
+  # Streaming Node A (MediaMTX)
+  # ---------------------------------------------------------------------------
   mediamtx-pbt-a:
     image: bluenviron/mediamtx:latest
     container_name: mediamtx-pbt-a
     restart: always
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    networks:
-      default:
-        aliases:
-          - mediamtx-a
     ports:
-      - "8554:8554"       # RTSP
-      - "8888:8888"       # HLS
-      - "8889:8889"       # WebRTC HTTP
-      - "8189:8189/udp"   # WebRTC UDP Media
-      - "9997:9997"       # MediaMTX API
+      - "${NODE_A_RTSP_PORT:-8554}:8554"             # RTSP Ingest & Egress
+      - "${NODE_A_HLS_PORT:-8888}:8888"             # HLS Web Playback
+      - "${NODE_A_WEBRTC_PORT:-8889}:8889"         # WebRTC HTTP Signaling
+      - "${NODE_A_WEBRTC_UDP_PORT:-8189}:8189/udp" # WebRTC UDP Media
+      - "${NODE_A_API_PORT:-9997}:9997"             # MediaMTX Control API
     volumes:
       - ./mediamtx-a.yml:/mediamtx.yml:ro
 
-  # Streaming Node B
+  # ---------------------------------------------------------------------------
+  # Streaming Node B (MediaMTX)
+  # ---------------------------------------------------------------------------
   mediamtx-pbt-b:
     image: bluenviron/mediamtx:latest
     container_name: mediamtx-pbt-b
     restart: always
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    networks:
-      default:
-        aliases:
-          - mediamtx-b
     ports:
-      - "8555:8555"       # RTSP
-      - "8887:8887"       # HLS
-      - "8890:8890"       # WebRTC HTTP
-      - "8190:8190/udp"   # WebRTC UDP Media
-      - "9996:9997"       # MediaMTX API
+      - "${NODE_B_RTSP_PORT:-8555}:8555"             # RTSP Ingest & Egress
+      - "${NODE_B_HLS_PORT:-8887}:8887"             # HLS Web Playback
+      - "${NODE_B_WEBRTC_PORT:-8890}:8890"         # WebRTC HTTP Signaling
+      - "${NODE_B_WEBRTC_UDP_PORT:-8190}:8190/udp" # WebRTC UDP Media
+      - "${NODE_B_API_PORT:-9996}:9997"             # MediaMTX Control API (mapped to 9996)
     volumes:
       - ./mediamtx-b.yml:/mediamtx.yml:ro
+
+  # ---------------------------------------------------------------------------
+  # VizAI Core Control Plane API (Server/Backend)
+  # 1 Application = 1 Docker Image (vizai-server:0.0.1)
+  # ---------------------------------------------------------------------------
+  vizai-server:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    image: vizai-server:${APP_VERSION:-0.0.1}
+    container_name: vizai-server
+    restart: always
+    ports:
+      - "${SERVER_PORT:-3000}:3000"
+    environment:
+      PORT: 3000
+      DB_HOST: postgres-db
+      DB_PORT: 5432
+      DB_USER: ${POSTGRES_USER:-vizai_admin}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-vizai_password}
+      DB_NAME: ${POSTGRES_DB:-vizai_camera_db}
+      JWT_SECRET: ${JWT_SECRET:-vizai_vms_jwt_secret_key_2026_super_secure}
+      STREAM_SECURITY_STRICT: ${STREAM_SECURITY_STRICT:-false}
+      STREAM_HOST: ${STREAM_HOST:-localhost}
+      MEDIAMTX_A_HOST: mediamtx-pbt-a
+      MEDIAMTX_B_HOST: mediamtx-pbt-b
+    depends_on:
+      postgres-db:
+        condition: service_healthy
+      mediamtx-pbt-a:
+        condition: service_started
+      mediamtx-pbt-b:
+        condition: service_started
+
+  # ---------------------------------------------------------------------------
+  # VizAI Operator Video Wall Dashboard (Client/Frontend)
+  # 1 Application = 1 Docker Image (vizai-client:0.0.1)
+  # ---------------------------------------------------------------------------
+  vizai-client:
+    build:
+      context: ./client
+      dockerfile: Dockerfile
+    image: vizai-client:${APP_VERSION:-0.0.1}
+    container_name: vizai-client
+    restart: always
+    ports:
+      - "${CLIENT_PORT:-5173}:80"
+    depends_on:
+      - vizai-server
+
+  # ---------------------------------------------------------------------------
+  # VizAI Vision AI Telemetry Worker (YOLOv8)
+  # 1 Application = 1 Docker Image (vizai-vision-worker:0.0.1)
+  # ---------------------------------------------------------------------------
+  vizai-vision-worker:
+    build:
+      context: ./vision-worker
+      dockerfile: Dockerfile
+    image: vizai-vision-worker:${APP_VERSION:-0.0.1}
+    container_name: vizai-vision-worker
+    restart: always
+    ports:
+      - "${VISION_WS_PORT:-8765}:8765"
+    environment:
+      RTSP_URL: ${VISION_RTSP_URL:-rtsp://mediamtx-pbt-a:8554/cam1_main}
+      WS_PORT: 8765
+      MODEL_NAME: yolov8n.pt
+      IMGSZ: ${VISION_IMGSZ:-480}
+      CONF_THRESH: ${VISION_CONF_THRESH:-0.35}
+    volumes:
+      - ./yolov8n.pt:/app/yolov8n.pt:ro
+    depends_on:
+      - mediamtx-pbt-a
+      - stream-generator-a
 
 volumes:
   pgdata:
